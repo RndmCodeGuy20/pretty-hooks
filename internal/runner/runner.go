@@ -67,9 +67,9 @@ func run(steps []config.Step, r *render.Renderer, out io.Writer, opts Options) (
 		if err != nil {
 			return nil, err
 		}
-		if stashed {
+		if stashed != "" {
 			defer func() {
-				if perr := stashPop(opts.RootDir); perr != nil {
+				if perr := stashPop(opts.RootDir, stashed); perr != nil {
 					runErr = perr
 				}
 			}()

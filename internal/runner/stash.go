@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -9,21 +10,33 @@ import (
 const stashMessage = "pretty-hooks pre-commit"
 
 // stashPushIfDirty stashes unstaged changes to tracked files so steps test
-// staged content only. It reports whether it stashed anything.
-func stashPushIfDirty(root string) (bool, error) {
+// staged content only. An empty OID means there was nothing to stash.
+func stashPushIfDirty(root string) (string, error) {
 	dirty, err := hasUnstagedChanges(root)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !dirty {
-		return false, nil
+		return "", nil
 	}
+	before := stashHead(root)
 	cmd := exec.Command("git", "stash", "push", "--keep-index", "-m", stashMessage)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("stash push: %v: %s", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("stash push: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	return true, nil
+	after := stashHead(root)
+	if after == "" || after == before {
+		return "", fmt.Errorf("stash push created no new entry for the unstaged changes")
+	}
+	return after, nil
+}
+
+func stashHead(root string) string {
+	cmd := exec.Command("git", "rev-parse", "--verify", "refs/stash")
+	cmd.Dir = root
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
 }
 
 func hasUnstagedChanges(root string) (bool, error) {
@@ -42,23 +55,34 @@ func hasUnstagedChanges(root string) (bool, error) {
 	return false, nil
 }
 
-// stashPop restores the entry created by stashPushIfDirty. Plain 'pop' merges
-// and conflicts whenever unstaged edits overlap staged hunks, which
-// --keep-index all but guarantees. So restore the recorded worktree directly
-// and drop the entry. On any failure the stash entry is kept; the error
-// tells the user how to recover.
-func stashPop(root string) error {
-	run := func(args ...string) (string, error) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = root
-		out, err := cmd.CombinedOutput()
-		return strings.TrimSpace(string(out)), err
+// The stash's second parent contains the original index. Applying its diff
+// against the stashed worktree restores only the unstaged edits.
+func stashPop(root, oid string) error {
+	if stashHead(root) != oid {
+		return fmt.Errorf("stash %s is no longer the latest entry (inspect with git stash list)", oid)
 	}
-	if out, err := run("checkout", "stash@{0}", "--", "."); err != nil {
-		return fmt.Errorf("stash restore failed: %v: %s (work is safe in the stash; recover with: git stash list, then git checkout stash@{0} -- . && git stash drop)", err, out)
+	diff := exec.Command("git", "diff", "--binary", "--no-ext-diff", "--no-textconv",
+		"--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", oid+"^2", oid, "--")
+	diff.Dir = root
+	patch, err := diff.Output()
+	if err != nil {
+		return fmt.Errorf("read stash %s: %w (inspect with git stash list)", oid, err)
 	}
-	if out, err := run("stash", "drop"); err != nil {
-		return fmt.Errorf("stash drop failed: %v: %s (restore succeeded; remove the leftover with: git stash drop)", err, out)
+	if len(patch) > 0 {
+		apply := exec.Command("git", "apply", "--whitespace=nowarn")
+		apply.Dir = root
+		apply.Stdin = bytes.NewReader(patch)
+		if out, err := apply.CombinedOutput(); err != nil {
+			return fmt.Errorf("restore unstaged edits from stash %s: %w: %s (stash retained; inspect with git stash list)", oid, err, strings.TrimSpace(string(out)))
+		}
+	}
+	if stashHead(root) != oid {
+		return fmt.Errorf("restored unstaged edits, but stash %s is no longer the latest entry and was retained", oid)
+	}
+	drop := exec.Command("git", "stash", "drop", "stash@{0}")
+	drop.Dir = root
+	if out, err := drop.CombinedOutput(); err != nil {
+		return fmt.Errorf("drop stash %s after restoring unstaged edits: %w: %s", oid, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
