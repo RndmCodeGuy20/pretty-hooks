@@ -1,0 +1,18 @@
+hooks:
+  pre-commit:
+    steps:
+      - name: gofmt
+        only_if_changed: ["*.go"]
+        run: |
+          unformatted=$(gofmt -l -- {staged_files}) || exit 1
+          if [ -n "$unformatted" ]; then
+            printf 'Run gofmt on these files:\n%s\n' "$unformatted"
+            exit 1
+          fi
+
+  pre-push:
+    steps:
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -count=1 ./...
