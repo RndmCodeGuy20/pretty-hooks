@@ -61,6 +61,36 @@ Rules:
 - `{staged_files}` expands to the quoted staged file list.
 - Output uses color on a terminal. Output is plain text in pipes and CI systems.
 
+## Named Workflows
+
+Define a sequence once and run it from your terminal, a Git hook, or CI.
+
+```yaml
+workflows:
+  verify:
+    steps:
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test ./...
+hooks:
+  pre-push:
+    workflow: verify
+```
+
+Run `pretty-hooks workflow run verify` from your terminal or add `--ci` for
+GitHub Actions output. Run `pretty-hooks init` to install the configured
+hook. A hook can define inline `steps` or reference one `workflow`.
+The `hooks` section is optional for standalone workflows.
+
+Direct runs use the working tree and run every step unless it is skipped
+or cached. `only_if_changed` filters steps in pre-commit. Steps that use
+`{staged_files}` need the pre-commit entry point. With `--fix`, direct runs
+can repair files in the working tree while leaving staging to you.
+
+Use `pretty-hooks stats --hook workflow:verify` to view timing history for
+direct runs of `verify`.
+
 ## Parallel Groups
 
 Steps with the same `group` run at the same time:
@@ -104,6 +134,8 @@ hooks:
 
 The tool hides unstaged changes while steps run, then restores them.
 It restores them also when a step fails. Untracked files stay in place.
+If a repair overlaps an unstaged edit and Git cannot apply it, the run fails
+and keeps the stash for recovery.
 
 ## Skip Unchanged Steps
 

@@ -81,6 +81,25 @@ func TestMissingBinaryFails(t *testing.T) {
 	}
 }
 
+func TestWorkflowOnlyChecksBinaries(t *testing.T) {
+	root := fixture(t, `workflows:
+  verify:
+    steps:
+      - { name: x, run: definitely-not-a-binary-xyz --check }
+`)
+	results, err := Run(root, filepath.Join(root, ".pretty-hooks.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := levels(results)
+	if got["bin:definitely-not-a-binary-xyz"] != Fail {
+		t.Errorf("missing workflow binary must fail: %+v", results)
+	}
+	if _, ok := got["shims"]; ok {
+		t.Errorf("workflow-only configuration does not need shims: %+v", results)
+	}
+}
+
 func TestPinSkewFails(t *testing.T) {
 	root := fixture(t, "hooks:\n  pre-push:\n    steps:\n      - { name: lint, run: echo golangci-lint }\n")
 	installShim(t, root, "pre-push")

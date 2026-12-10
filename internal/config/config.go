@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,7 +18,7 @@ const (
 	AltConfigName = ".pretty-hooks.yaml"
 )
 
-// Step is a single command executed by a hook.
+// Step is a single command executed by a hook or workflow.
 type Step struct {
 	Name string `yaml:"name"`
 	Run  string `yaml:"run"`
@@ -41,17 +43,24 @@ type Step struct {
 	OnlyIfChanged []string `yaml:"only_if_changed,omitempty"`
 }
 
-// Hook is the ordered step list for one git hook.
+// Hook defines inline steps or references a named workflow.
 type Hook struct {
-	Steps []Step `yaml:"steps"`
+	Steps    []Step `yaml:"steps"`
+	Workflow string `yaml:"workflow,omitempty"`
 	// Stash hides unstaged changes while steps run (pre-commit).
 	// Untracked files are left alone.
 	Stash bool `yaml:"stash,omitempty"`
 }
 
+// Workflow is a named sequence of reusable steps.
+type Workflow struct {
+	Steps []Step `yaml:"steps"`
+}
+
 // File is the root of the YAML config.
 type File struct {
-	Hooks map[string]Hook `yaml:"hooks"`
+	Hooks     map[string]Hook     `yaml:"hooks"`
+	Workflows map[string]Workflow `yaml:"workflows"`
 }
 
 // Find walks up from startDir looking for a config file, stopping at the
@@ -97,26 +106,52 @@ func Load(path string) (*File, error) {
 
 // Validate rejects empty names, empty commands, and duplicate step names per hook.
 func (f *File) Validate() error {
-	if len(f.Hooks) == 0 {
-		return fmt.Errorf("no hooks defined (expected a \"hooks:\" mapping)")
+	if len(f.Hooks) == 0 && len(f.Workflows) == 0 {
+		return fmt.Errorf("no hooks or workflows defined (expected a \"hooks:\" or \"workflows:\" mapping)")
 	}
-	for hook, h := range f.Hooks {
-		if len(h.Steps) == 0 {
-			return fmt.Errorf("hook %q has no steps", hook)
+	for _, name := range sortedNames(f.Workflows) {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("workflow has an empty name")
 		}
-		seen := map[string]bool{}
-		for i, s := range h.Steps {
-			if s.Name == "" {
-				return fmt.Errorf("hook %q step %d has no name", hook, i+1)
-			}
-			if s.Run == "" {
-				return fmt.Errorf("hook %q step %q has no run command", hook, s.Name)
-			}
-			if seen[s.Name] {
-				return fmt.Errorf("hook %q has duplicate step name %q", hook, s.Name)
-			}
-			seen[s.Name] = true
+		if err := validateSteps(fmt.Sprintf("workflow %q", name), f.Workflows[name].Steps); err != nil {
+			return err
 		}
+	}
+	for _, name := range sortedNames(f.Hooks) {
+		h := f.Hooks[name]
+		subject := fmt.Sprintf("hook %q", name)
+		if h.Workflow != "" {
+			if h.Steps != nil {
+				return fmt.Errorf("%s defines both steps and a workflow", subject)
+			}
+			if _, ok := f.Workflows[h.Workflow]; !ok {
+				return fmt.Errorf("%s references unknown workflow %q", subject, h.Workflow)
+			}
+			continue
+		}
+		if err := validateSteps(subject, h.Steps); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSteps(subject string, steps []Step) error {
+	if len(steps) == 0 {
+		return fmt.Errorf("%s has no steps", subject)
+	}
+	seen := map[string]bool{}
+	for i, s := range steps {
+		if s.Name == "" {
+			return fmt.Errorf("%s step %d has no name", subject, i+1)
+		}
+		if s.Run == "" {
+			return fmt.Errorf("%s step %q has no run command", subject, s.Name)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("%s has duplicate step name %q", subject, s.Name)
+		}
+		seen[s.Name] = true
 	}
 	return nil
 }
@@ -125,11 +160,28 @@ func (f *File) Validate() error {
 func (f *File) StepsFor(hook string) ([]Step, error) {
 	h, ok := f.Hooks[hook]
 	if !ok {
-		known := make([]string, 0, len(f.Hooks))
-		for k := range f.Hooks {
-			known = append(known, k)
-		}
-		return nil, fmt.Errorf("no %q hook configured (known: %v)", hook, known)
+		return nil, fmt.Errorf("no %q hook configured (known: %v)", hook, sortedNames(f.Hooks))
+	}
+	if h.Workflow != "" {
+		return f.WorkflowSteps(h.Workflow)
 	}
 	return h.Steps, nil
+}
+
+// WorkflowSteps returns the steps for a named workflow.
+func (f *File) WorkflowSteps(name string) ([]Step, error) {
+	w, ok := f.Workflows[name]
+	if !ok {
+		return nil, fmt.Errorf("no %q workflow configured (known: %v)", name, sortedNames(f.Workflows))
+	}
+	return w.Steps, nil
+}
+
+func sortedNames[V any](entries map[string]V) []string {
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }

@@ -46,11 +46,19 @@ func Run(root, cfgPath string) ([]Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	results := []Result{
-		checkShims(root, cfg),
+	var results []Result
+	if len(cfg.Hooks) > 0 {
+		results = append(results, checkShims(root, cfg))
 	}
-	results = append(results, checkBinaries(cfg)...)
-	if r, ok := checkGolangciPin(root, cfg); ok {
+	var steps []config.Step
+	for _, h := range cfg.Hooks {
+		steps = append(steps, h.Steps...)
+	}
+	for _, workflow := range cfg.Workflows {
+		steps = append(steps, workflow.Steps...)
+	}
+	results = append(results, checkBinaries(steps)...)
+	if r, ok := checkGolangciPin(root, steps); ok {
 		results = append(results, r)
 	}
 	return results, nil
@@ -81,25 +89,23 @@ func checkShims(root string, cfg *config.File) Result {
 }
 
 // checkBinaries verifies the first token of each step resolves on PATH.
-func checkBinaries(cfg *config.File) []Result {
+func checkBinaries(steps []config.Step) []Result {
 	seen := map[string]bool{}
 	var results []Result
-	for _, h := range cfg.Hooks {
-		for _, s := range h.Steps {
-			fields := strings.Fields(s.Run)
-			if len(fields) == 0 {
-				continue
-			}
-			bin := fields[0]
-			if shellBuiltins[bin] || !tokenChars.MatchString(bin) || seen[bin] {
-				continue
-			}
-			seen[bin] = true
-			if _, err := exec.LookPath(bin); err != nil {
-				results = append(results, Result{"bin:" + bin, Fail, "not found on PATH"})
-			} else {
-				results = append(results, Result{"bin:" + bin, OK, "found on PATH"})
-			}
+	for _, s := range steps {
+		fields := strings.Fields(s.Run)
+		if len(fields) == 0 {
+			continue
+		}
+		bin := fields[0]
+		if shellBuiltins[bin] || !tokenChars.MatchString(bin) || seen[bin] {
+			continue
+		}
+		seen[bin] = true
+		if _, err := exec.LookPath(bin); err != nil {
+			results = append(results, Result{"bin:" + bin, Fail, "not found on PATH"})
+		} else {
+			results = append(results, Result{"bin:" + bin, OK, "found on PATH"})
 		}
 	}
 	return results
@@ -108,13 +114,12 @@ func checkBinaries(cfg *config.File) []Result {
 // checkGolangciPin compares the CI-pinned major version against the local
 // binary. It returns false when the check does not apply (no references,
 // no workflows directory).
-func checkGolangciPin(root string, cfg *config.File) (Result, bool) {
+func checkGolangciPin(root string, steps []config.Step) (Result, bool) {
 	referenced := false
-	for _, h := range cfg.Hooks {
-		for _, s := range h.Steps {
-			if strings.Contains(s.Run, "golangci-lint") {
-				referenced = true
-			}
+	for _, s := range steps {
+		if strings.Contains(s.Run, "golangci-lint") {
+			referenced = true
+			break
 		}
 	}
 	pins := workflowLintPins(filepath.Join(root, ".github", "workflows"))
